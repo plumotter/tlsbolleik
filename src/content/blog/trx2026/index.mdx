@@ -461,22 +461,22 @@ case TYPE_WRITE:
     break;
 ```
  
-environment is `qemu64 +smap +smep +fsgsbase`, `-smp 1`, kernel `6.17.0`, `pti=on`, `panic=-1`. single cpu matters a lot, hold that thought
+environment is `qemu64 +smap +smep +fsgsbase`, `-smp 1`, kernel `6.17.0`, `pti=on`, `panic=-1`. single cpu matters a lot here 
  
 ### the bug (intended)
  
-there are no BOFs, everything is under one `chall_ctx_mutex`, so there is apparently no race. `check_perms` looks airtight, which is the reason i decided to discard this idea initially and seek something else. from the kqx blog:
+there are no BOFs, everything is under one `chall_ctx_mutex`, so there is apparently no race. `check_perms` looks airtight, which is the reason i decided to discard this idea initially and try to find something else. from the kqx blog:
 
 ```
 > what happens if you use `copy_{from,to}_user` in a kernel thread?
  ```
 
-and the answer is the entire challenge. a kernel thread has no address space of its own, `task->mm == NULL`. what it actually runs with is `active_mm`, a borrowed user address space, whichever user process was last on this cpu. the scheduler leaves that mm installed (with its CR3) until it has a reason to switch it out
+and yeah, lol. a kernel thread has no address space of its own, `task->mm == NULL`. it runs with `active_mm`, a borrowed user address space, whichever user process was last on this cpu. the scheduler leaves that mm installed (with its CR3) until it has a reason to switch it out
  
 <Callout>
 so when the workqueue worker executes `copy_to_user(ubuf, kbuf, size)`, `ubuf` is resolved against whatever process happens to be the current `active_mm` on that cpu which is not necessarily the process that submitted the request since it can be a completely different, more privileged process memory
 </Callout>
-hence the primitive isnt a corruption one, but one of semantic origin. `copy_to_user` from a kthread is a cross process arbitrary write into whoevers mm is currently borrowed, and you get to pick the delay so you control (statistically) when it fires. this behaviour is basically undocumented for workqueues, you only really find it by reading the scheduler's `context_switch`/`enter_lazy_tlb` path, so cruel yet so beautiful
+hence the primitive isnt a corruption one, but one of semantic origin (a fancy word for a logic bug). `copy_to_user` from a kthread is a cross process arbitrary write into whoevers mm is currently borrowed, and you get to pick the delay so you control (statistically) when it fires. this behaviour is basically undocumented for workqueues, you only really find it by reading the scheduler's `context_switch`/`enter_lazy_tlb` path, so cruel yet so beautiful
  
 ### turning that into root
  
@@ -492,13 +492,13 @@ for(;;) socket(22, SOCK_DGRAM, 0);
 /sbin/modprobe
 ```
  
-on this box `/sbin/modprobe` is a symlink to busybox, which is static and no PIE (the author even shipped it with symbols). no PIE means `_IO_2_1_stdout_` sits at a fixed address, no leak needed
+on this box `/sbin/modprobe` is a symlink to busybox, which is static and no PIE (and we even get it shipped with symbols). no PIE means `_IO_2_1_stdout_` sits at a fixed address, no leak needed
  
 ```c
 #define STDOUT_ADDRESS 0x657440
 ```
  
-so we overwrite modprobe's `_IO_2_1_stdout_` FILE struct with a crafted one and let a simple angry FSOP run `system("/tmp/e")` when modprobe flushes stdout on exit. because busybox is static, `__dlopen` is defined, which means the static branch of `_IO_vtable_check` bails out early
+so we overwrite modprobe's `_IO_2_1_stdout_` FILE struct with a crafted one and let a simple angry FSOP run `system("/tmp/e")` when modprobe flushes stdout on exit. and because busybox is static, `__dlopen` is defined, which means the static branch of `_IO_vtable_check` bails out early
  
 ```c
 #else /* !SHARED */
@@ -507,7 +507,7 @@ so we overwrite modprobe's `_IO_2_1_stdout_` FILE struct with a crafted one and 
 #endif
 ```
  
-so the vtable pointer check is effectively free, we don not even have to fight it. you can't `system("/bin/sh")` here because modprobe has no interactive stdio, so instead you point it at a dropped script
+so the vtable pointer check is effectively free. you can't `system("/bin/sh")` here because modprobe has no interactive stdio, so instead you point it at a dropped script
  
 ```sh
 #!/bin/sh
@@ -537,11 +537,11 @@ TRX{0h_s0_y0u_d0_und3rst4nd_h0w_kthr34ds_w0rk!_cd454889c85c415b}
  
 ### rabbit holing (my entire experience, basically)
  
-the description says "the solution to all your problems is right here -> https://kqx.io", and i read that as a pointer at qemu TCG emulation bugs rather than as the authors blog so i convinced myself the intended path was a memory corruption primitive and went hunting for one
+the description says "the solution to all your problems is right here -> https://kqx.io", and i read that as a pointer at qemu TCG emulation bugs (which was of discussion on certain blogs on the website) rather than as the authors blog so i convinced myself the intended path was a memory corruption primitive and went hunting for one
  
 things i confirmed on a local qemu 8.2.2 (with the TCG bug present) and then could not carry to prod
  
-- `iretq` arbitrary-read leak via `gregs[REG_ERR]` byte-1 works, but only for CEA mapped pages. i leaked `IDT[1]`'s handler bytes and recovered kbase (`0xffffffffa3c01310 to 0xffffffffa3c00000`). felt pretty great but led to nowhere
+- `iretq` arbitrary read leak via `gregs[REG_ERR]` byte 1 works, but only for CEA mapped pages. i leaked `IDT[1]`'s handler bytes and recovered kbase (`0xffffffffa3c01310 to 0xffffffffa3c00000`) but led to nowhere
 - a hardware bp (`PTRACE`) path that leaked a DB stack entry and gave me a physmap base in the `0xffff909100000000` form
 - `lcall *m16:64` to push into physmap is dead under `pti=on`. physmap is not in the user CR3, so the implicit push faults before any TCG trick can land bytes, kernel just logs `BUG: unable to handle page fault for address: <physmap+off>` and my exp dies which is the same reason the `iretq` physmap leak dies
 then i pivoted to the module's own `schedule_delayed_work` and found a genuine double add timer wheel race where `INIT_DELAYED_WORK` clears `timer.entry = {NULL,NULL}` without unlinking, then `schedule_delayed_work` re enqueues, so the later `detach_timer` does
@@ -552,9 +552,9 @@ __hlist_del:
   next->pprev = pprev         
 ```
  
-confirmed the exact oops `general protection fault to non-canonical address 0xdead00000000012a to RIP: __run_timers+0x1bd`. but every write this race produces targets per cpu memory or the module .bss, never slab, and the values are fixed (`LIST_POISON2`, a `.bss` address). i sprayed 256x `msg_msg(1024)` looking for a kernel pointer to leak off the back of it and got 0 hits with the safe trigger, the aggressive trigger reboots before i can read anything because `panic=-1`. i also tried the fresh `kreq[31]` trick where a request slot that was never `ADD_REQUEST`'d still has `uid=0, gid=0, info=0` from the static init, and `check_perms` has a root bypass. so `SET_WORK` on it runs the handler as root. this is cute, but a zero length `copy_to_user(NULL,)` does nothing and i could not build it into anything, because i was still thinking about buffer ownership rather than whose mm the copy runs against
+confirmed the exact oops `general protection fault to non-canonical address 0xdead00000000012a to RIP: __run_timers+0x1bd`. but every write this race produces targets per cpu memory or the module .bss, never slab, and the values are fixed (`LIST_POISON2`, a `.bss` address). i sprayed 256x `msg_msg(1024)` looking for a kernel pointer to leak off the back of it and got 0 hits with the safe trigger, the aggressive trigger reboots before i can read anything because `panic=-1`. i also tried the fresh `kreq[31]` trick where a request slot that was never `ADD_REQUEST`'d still has `uid=0, gid=0, info=0` from the static init, and `check_perms` has a root bypass. so `SET_WORK` on it runs the handler as root. which sounds coolio enough, but a zero length `copy_to_user(NULL,)` does nothing
  
  
 ### notes
  
-didnt solve it, still one of my favourite chall writeups to read afterwards because the intended bug is so clean. full credit to prosti / the TRX team (@Erge, @leave, @prosti) for the challenge and the reference solution on kqx.io. turns out the meta is reading source and not qemu changelog
+turns out the meta is reading source and not qemu changelog
