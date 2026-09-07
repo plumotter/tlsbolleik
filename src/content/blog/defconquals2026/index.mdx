@@ -714,15 +714,15 @@ BuildID: dafb397fd85953fabeb8d88594ce1034bdb82e82
   init_array: 0xca10, 0x90d0, 0x9b90, 0xa690, 0xb2f0, 0xbf00
 ```
  
-firstly grep the binary for the flag. there is no literal bbb, no bbb open brace, no flag, no ctf anywhere in the strings or the raw bytes. there are also no crypto library symbols at all, no aes, no gcm, no evp, no openssl. i took that second fact as proof that whatever encodes the flag has to be hand rolled inside the game which cost me an hour
+firstly grep the binary for the flag. there is no literal bbb, no bbb open brace, no flag, no ctf anywhere in the strings or the raw bytes. there are also no crypto library symbols at all, no aes, no gcm, no evp, no openssl, so i basically deduced that whatever that could be in this challenge would be custom crypto.
  
 the runtime environment is just the local game, there is no docker or nsjail in the handout and the final solve never touches a remote, the only environment detail that mattered was the anti debug and only while i was doing dynamic analysis
  
-`sub_D2C0` at 0xd2c0 reads `/proc/self/status`, scans for the tracerpid line, parses the integer after it, and returns nonzero when it is nonzero. it is called at startup and again periodically. i patched a local copy so it always reports clean. the patch is three bytes at file offset 0xd2c0
+`sub_D2C0` at 0xd2c0 reads `/proc/self/status`, scans for the tracerpid line, parses the integer after it, and returns nonzero when it is nonzero. since it is called at startup and ran periodically, locally patched it, the patch is three bytes at file offset 0xd2c0
  
 ```text
 0xd2c0: 41 57 41   ->   31 c0 c3
-        push r15 ...      xor eax, eax
+        push r15 ...<>      xor eax, eax
                           ret
 ```
  
@@ -828,7 +828,7 @@ so the first vectors are decodable and prove an ordering rule, but they are not 
  
 ### the decode chain
  
-now the challenge desc says aes-gcm. so the second vectors are aes-gcm material, and the ordering rule the first vectors taught me is how you lay them out, so read the tables in path order, cycling type 0 to 7, and within each type append the tower vector then the enemy vector, then read down the columns, build it twice, once tower first and once enemy first
+now the challenge desc says aes-gcm, which i figured out later. so the second vectors are aes-gcm material, and the ordering rule the first vectors taught me is how you lay them out, so read the tables in path order, cycling type 0 to 7, and within each type append the tower vector then the enemy vector, then read down the columns, build it twice, once tower first and once enemy first
  
 ```js
 function pathOrder(kind) {
