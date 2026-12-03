@@ -2,6 +2,7 @@ import type { IconMap, SocialLink, Site } from '@/types'
 
 export const SITE: Site = {
   title: "pwn2liberate",
+  description: "hello",
   href: 'https://tlsbollei.github.io/',
   author: 'tlsbollei',
   locale: 'en-US',
