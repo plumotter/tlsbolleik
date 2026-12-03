@@ -1,9 +1,7 @@
 import type { IconMap, SocialLink, Site } from '@/types'
 
 export const SITE: Site = {
-  title: "bolik's blog",
-  description:
-    'red teaming / malware / adversary emulation, all the bad stuff but good!',
+  title: "pwn2liberate",
   href: 'https://tlsbollei.github.io/',
   author: 'tlsbollei',
   locale: 'en-US',
